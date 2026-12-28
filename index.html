@@ -1,2 +1,226 @@
 
- index.html
+ 
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gorilla VR Samir</title>
+<style>
+body{margin:0;overflow:hidden;background:#10251a;color:white;font-family:Arial}
+#menu{position:fixed;inset:0;z-index:5;background:#10251a;display:grid;place-content:center;text-align:center}
+button{padding:18px 35px;border:0;border-radius:12px;background:#16a34a;color:white;font-size:22px}
+#cam{position:fixed;right:8px;bottom:8px;width:130px;z-index:4;border:2px solid white;border-radius:8px;transform:scaleX(-1)}
+#status{position:fixed;top:8px;left:8px;z-index:4;background:#0009;padding:8px}
+</style>
+</head>
+<body>
+<div id="menu">
+<h1>🦍 GORILLA VR SAMIR</h1>
+<p>¡Mueve tus manos para jugar!</p>
+<button id="play">JUGAR</button>
+<p id="loading"></p>
+</div>
+<div id="status">Esperando cámara...</div>
+<video id="cam" autoplay playsinline muted></video>
+
+<script type="module">
+import * as THREE from
+'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+import {FilesetResolver,HandLandmarker} from
+'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87c9dc);
+scene.fog=new THREE.Fog(0x87c9dc,15,65);
+
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.1,100);
+camera.position.set(0,3,8);
+camera.lookAt(0,1,0);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x34552b,2));
+const sun=new THREE.DirectionalLight(0xffffff,2);
+sun.position.set(5,10,5);
+scene.add(sun);
+
+const ground=new THREE.Mesh(
+new THREE.PlaneGeometry(200,200),
+new THREE.MeshStandardMaterial({color:0x397b38})
+);
+ground.rotation.x=-Math.PI/2;
+scene.add(ground);
+
+function tree(x,z){
+const trunk=new THREE.Mesh(
+new THREE.CylinderGeometry(.25,.4,3,8),
+new THREE.MeshStandardMaterial({color:0x704323})
+);
+trunk.position.set(x,1.5,z);
+scene.add(trunk);
+
+const leaves=new THREE.Mesh(
+new THREE.SphereGeometry(1.5,8,8),
+new THREE.MeshStandardMaterial({color:0x17652b})
+);
+leaves.position.set(x,3.5,z);
+scene.add(leaves);
+}
+for(let i=0;i<75;i++){
+tree((Math.random()-.5)*45,(Math.random()-.5)*80-10);
+}
+
+const gorilla=new THREE.Group();
+const fur=new THREE.MeshStandardMaterial({color:0xb52b24});
+const dark=new THREE.MeshStandardMaterial({color:0x292323});
+
+const body=new THREE.Mesh(new THREE.BoxGeometry(1.2,1.4,.8),fur);
+body.position.y=1.4;
+gorilla.add(body);
+
+const head=new THREE.Mesh(new THREE.SphereGeometry(.55,16,12),fur);
+head.position.y=2.35;
+gorilla.add(head);
+
+const face=new THREE.Mesh(new THREE.BoxGeometry(.65,.35,.15),dark);
+face.position.set(0,2.25,.48);
+gorilla.add(face);
+
+gorilla.position.z=2;
+scene.add(gorilla);
+
+function makeArm(){
+const group=new THREE.Group();
+const arm=new THREE.Mesh(
+new THREE.CylinderGeometry(.14,.18,1,10),fur
+);
+const hand=new THREE.Mesh(new THREE.SphereGeometry(.23,12,10),fur);
+group.add(arm);
+group.add(hand);
+scene.add(group);
+return {group,arm,hand};
+}
+
+const arms=[makeArm(),makeArm()];
+
+function updateArm(obj,start,end){
+const a=new THREE.Vector3(...start);
+const b=new THREE.Vector3(...end);
+const direction=new THREE.Vector3().subVectors(b,a);
+obj.arm.position.copy(a).add(b).multiplyScalar(.5);
+obj.arm.quaternion.setFromUnitVectors(
+new THREE.Vector3(0,1,0),direction.clone().normalize()
+);
+obj.arm.scale.y=direction.length();
+obj.hand.position.copy(b);
+}
+
+let landmarker=null;
+let lastVideoTime=-1;
+let previousY=[null,null];
+let running=false;
+
+const video=document.getElementById('cam');
+const status=document.getElementById('status');
+const loading=document.getElementById('loading');
+
+async function startGame(){
+loading.textContent='Activando cámara...';
+
+try{
+const stream=await navigator.mediaDevices.getUserMedia({
+video:{facingMode:{ideal:'environment'},width:640,height:480},
+audio:false
+});
+video.srcObject=stream;
+await video.play();
+
+loading.textContent='Preparando detección de manos...';
+
+const vision=await FilesetResolver.forVisionTasks(
+'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+);
+
+landmarker=await HandLandmarker.createFromOptions(vision,{
+baseOptions:{
+modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+delegate:'GPU'
+},
+runningMode:'VIDEO',
+numHands:2
+});
+
+document.getElementById('menu').style.display='none';
+status.textContent='Cámara lista. Muestra tus manos.';
+running=true;
+
+}catch(error){
+loading.textContent='No se pudo activar la cámara. Revisa los permisos e inténtalo otra vez.';
+console.error(error);
+}
+}
+
+document.getElementById('play').onclick=startGame;
+
+function detectHands(){
+if(!running || !landmarker || video.readyState<2)return;
+
+if(video.currentTime!==lastVideoTime){
+lastVideoTime=video.currentTime;
+const result=landmarker.detectForVideo(video,performance.now());
+
+if(result.landmarks.length===0){
+status.textContent='No veo tus manos. Acércalas a la cámara.';
+}
+
+for(let i=0;i<2;i++){
+if(i>=result.landmarks.length)continue;
+
+const hand=result.landmarks[i];
+const wrist=hand[0];
+
+const x=(.5-wrist.x)*4;
+const y=2.3-wrist.y*3;
+const z=0;
+
+const side=i===0?-1:1;
+const shoulder=[side*.55,1.6,.1];
+
+updateArm(arms[i],shoulder,[x,y,z]);
+
+if(previousY[i]!==null && wrist.y>.72){
+const movement=wrist.y-previousY[i];
+if(movement>.012){
+gorilla.position.z-=Math.min(movement*5,.18);
+}
+}
+previousY[i]=wrist.y;
+}
+status.textContent=result.landmarks.length+' mano(s) detectada(s)';
+}
+}
+
+function animate(){
+requestAnimationFrame(animate);
+detectHands();
+camera.position.x=gorilla.position.x;
+camera.position.z=gorilla.position.z+7;
+camera.lookAt(gorilla.position.x,1,gorilla.position.z);
+renderer.render(scene,camera);
+}
+animate();
+
+addEventListener('resize',()=>{
+camera.aspect=innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
+
