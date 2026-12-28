@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Gorilla Tag Web VR - Personaje Rojo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { overflow: hidden; background: #0f172a; font-family: system-ui, sans-serif; color: #fff; }
+    #ui {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 20;
+      display: flex; flex-wrap: wrap; gap: 8px; pointer-events: none;
+    }
+    .btn {
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.85); color: #fff;
+      border: 1px solid rgba(255,255,255,0.25);
+      padding: 10px 12px; border-radius: 10px; font-weight: 600; font-size: 13px;
+    }
+    #status {
+      pointer-events: none;
+      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.82); padding: 6px 14px; border-radius: 999px;
+      font-size: 13px; z-index: 20; text-align: center;
+    }
+    #video { display: none; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <button class="btn" id="startBtn">Iniciar Cámara + VR</button>
+    <button class="btn" id="vrBtn">Modo VR: OFF</button>
+    <button class="btn" id="viewBtn">Vista: 1P</button>
+  </div>
+  <div id="status">Pulsa "Iniciar Cámara + VR" para activar manos y giroscopio</div>
+  <video id="video" playsinline muted></video>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+  <script>
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog = new THREE.Fog(0x87ceeb, 15, 70);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+    const playerPos = new THREE.Vector3(0, 1.7, 5);
+    const playerVel = new THREE.Vector3();
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x3b82f6, 1.15));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    dirLight.position.set(10, 20, 10);
+    scene.add(dirLight);
+
+    // Mapa base
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(100, 100),
+      new THREE.MeshStandardMaterial({ color: 0x3f8f4e })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+    scene.add(new THREE.GridHelper(100, 50, 0x2f6b3a, 0x4ca65c));
+
+    const boxGeo = new THREE.BoxGeometry(2, 2, 2);
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b });
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(boxGeo, boxMat);
+      m.position.set(
+        (Math.random() - 0.5) * 28,
+        1 + Math.floor(Math.random() * 2) * 1.5,
+        (Math.random() - 0.5) * 28
+      );
+      scene.add(m);
+    }
+
+    // Textura aproximada de la cabeza del gorila
+    function createGorillaFaceTexture() {
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#5a0e12';
+      ctx.fillRect(0, 0, 256, 256);
+
+      // Hocico / rostro gris
+      ctx.fillStyle = '#8b8f94';
+      ctx.beginPath();
+      ctx.ellipse(128, 152, 54, 62, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ojos grandes blancos + pupilas
+      [92, 164].forEach((x) => {
+        ctx.fillStyle = '#f3f4f6';
+        ctx.beginPath();
+        ctx.ellipse(x, 108, 28, 34, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#090b0f';
+        ctx.beginPath();
+        ctx.arc(x + (x < 128 ? 6 : -6), 112, 13, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Fosas nasales
+      ctx.fillStyle = '#22252a';
+      ctx.beginPath();
+      ctx.ellipse(115, 146, 7, 10, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(141, 146, 7, 10, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // Construcción del personaje (torso rojo, brazos de 2 segmentos rojos, manos grises, cabeza)
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xe11d1d, roughness: 0.55 });
+    const grayMat = new THREE.MeshStandardMaterial({ color: 0x8d9299, roughness: 0.7 });
+    const headMat = new THREE.MeshStandardMaterial({ map: createGorillaFaceTexture(), roughness: 0.65 });
+
+    const gorillaRig = new THREE.Group();
+    const bodyGroup = new THREE.Group();
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.05, 24), redMat);
+    torso.position.y = -0.55;
+    bodyGroup.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.34, 24, 24), headMat);
+    head.position.y = 0.22;
+    bodyGroup.add(head);
+
+    function buildArm(side) {
+      const armGroup = new THREE.Group();
+      const segGeo = new THREE.SphereGeometry(0.22, 18, 18);
+
+      const upper = new THREE.Mesh(segGeo, redMat);
+      upper.scale.set(2.3, 0.9, 0.9);
+      upper.position.x = side * 0.65;
+      armGroup.add(upper);
+
+      const fore = new THREE.Mesh(segGeo, redMat);
+      fore.scale.set(2.2, 0.85, 0.85);
+      fore.position.x = side * 1.45;
+      armGroup.add(fore);
+
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 18), grayMat);
+      hand.position.x = side * 2.05;
+      armGroup.add(hand);
+
+      return { armGroup, hand };
+    }
+
+    const leftRig = buildArm(-1);
+    const rightRig = buildArm(1);
+    leftRig.armGroup.position.set(0, -0.18, 0);
+    rightRig.armGroup.position.set(0, -0.18, 0);
+    bodyGroup.add(leftRig.armGroup, rightRig.armGroup);
+
+    gorillaRig.add(bodyGroup);
+    scene.add(gorillaRig);
+
+    // Manos visibles en 1ª persona (esferas grises del rig)
+    const fpLeftHand = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 16), grayMat);
+    const fpRightHand = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 16), grayMat);
+    fpLeftHand.position.set(-0.45, -0.32, -0.75);
+    fpRightHand.position.set(0.45, -0.32, -0.75);
+    camera.add(fpLeftHand, fpRightHand);
+    scene.add(camera);
+
+    let firstPerson = true;
+    let vrMode = false;
+    let yaw = 0, pitch = 0;
+    let prevHandY = [null, null];
+
+    const statusEl = document.getElementById('status');
+    const vrBtn = document.getElementById('vrBtn');
+    const viewBtn = document.getElementById('viewBtn');
+
+    vrBtn.onclick = () => {
+      vrMode = !vrMode;
+      vrBtn.textContent = vrMode ? 'Modo VR: ON' : 'Modo VR: OFF';
+      renderer.setScissorTest(vrMode);
+    };
+
+    viewBtn.onclick = () => {
+      firstPerson = !firstPerson;
+      viewBtn.textContent = firstPerson ? 'Vista: 1P' : 'Vista: Espejo';
+      bodyGroup.visible = !firstPerson;
+      fpLeftHand.visible = firstPerson;
+      fpRightHand.visible = firstPerson;
+    };
+    bodyGroup.visible = false;
+
+    function enableGyro() {
+      const handler = (e) => {
+        if (e.alpha === null) return;
+        yaw = THREE.MathUtils.degToRad(e.alpha);
+        pitch = THREE.MathUtils.clamp(THREE.MathUtils.degToRad((e.beta || 90) - 90), -1.2, 1.2);
+      };
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        DeviceOrientationEvent.requestPermission().then((res) => {
+          if (res === 'granted') window.addEventListener('deviceorientation', handler);
+        });
+      } else {
+        window.addEventListener('deviceorientation', handler);
+      }
+    }
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 0,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.5
+    });
+
+    hands.onResults((results) => {
+      const list = results.multiHandLandmarks || [];
+      if (list.length === 0) {
+        statusEl.textContent = 'Muestra tus manos frente a la cámara trasera';
+        prevHandY = [null, null];
+        return;
+      }
+      statusEl.textContent = `Manos detectadas: ${list.length}`;
+
+      list.forEach((lm, idx) => {
+        const wrist = lm[0];
+        const x = (0.5 - wrist.x) * 1.4;
+        const y = (0.5 - wrist.y) * 1.0 - 0.15;
+        const fpHand = idx === 0 ? fpLeftHand : fpRightHand;
+        fpHand.position.set(x, y, -0.75);
+
+        if (prevHandY[idx] !== null) {
+          const dy = prevHandY[idx] - wrist.y;
+          if (dy < -0.045) {
+            const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(0, yaw, 0, 'YXZ'));
+            playerVel.addScaledVector(forward, 0.16);
+            if (playerPos.y <= 1.75) playerVel.y = 0.14;
+          }
+        }
+        prevHandY[idx] = wrist.y;
+      });
+    });
+
+    document.getElementById('startBtn').onclick = () => {
+      enableGyro();
+      const video = document.getElementById('video');
+      const cam = new Camera(video, {
+        onFrame: async () => { await hands.send({ image: video }); },
+        facingMode: 'environment',
+        width: 480,
+        height: 360
+      });
+      cam.start()
+        .then(() => { statusEl.textContent = 'Cámara activa: mueve tus manos'; })
+        .catch(() => { statusEl.textContent = 'No se pudo abrir la cámara (revisa permisos)'; });
+    };
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      playerVel.y -= 0.008;
+      playerPos.add(playerVel);
+      playerVel.x *= 0.92;
+      playerVel.z *= 0.92;
+      if (playerPos.y < 1.7) {
+        playerPos.y = 1.7;
+        playerVel.y = 0;
+      }
+
+      gorillaRig.position.copy(playerPos);
+      gorillaRig.rotation.y = yaw;
+
+      if (firstPerson) {
+        camera.position.copy(playerPos);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = yaw;
+        camera.rotation.x = pitch;
+      } else {
+        const back = new THREE.Vector3(0, 0.5, 4.8).applyEuler(new THREE.Euler(0, yaw, 0, 'YXZ'));
+        camera.position.copy(playerPos).add(back);
+        camera.lookAt(playerPos.x, playerPos.y - 0.2, playerPos.z);
+      }
+
+      if (!vrMode) {
+        renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+        renderer.render(scene, camera);
+      } else {
+        const w = window.innerWidth / 2;
+        const h = window.innerHeight;
+        renderer.setViewport(0, 0, w, h);
+        renderer.setScissor(0, 0, w, h);
+        renderer.render(scene, camera);
+        renderer.setViewport(w, 0, w, h);
+        renderer.setScissor(w, 0, w, h);
+        renderer.render(scene, camera);
+      }
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
